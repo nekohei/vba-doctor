@@ -1,0 +1,42 @@
+"""VBA共通ユーティリティ - モジュールタイプ定数・ヘルパー関数."""
+
+# VBComponent.Type 定数
+MODULE_TYPE = {
+    1: "Standard",      # 標準モジュール
+    2: "ClassModule",   # クラスモジュール
+    3: "Form",          # ユーザーフォーム
+    100: "Document",    # ドキュメント（ThisWorkbook, Sheet等）
+}
+
+MODULE_TYPE_REVERSE = {v: k for k, v in MODULE_TYPE.items()}
+
+# 新規追加時に使用できるモジュールタイプ
+ADDABLE_MODULE_TYPES = {
+    "Standard": 1,
+    "ClassModule": 2,
+}
+
+TRUST_ACCESS_ERROR_MSG = (
+    "VBAプロジェクトへのアクセスが拒否されました。\n"
+    "以下の設定を有効にしてください:\n"
+    "  Excel: ファイル → オプション → トラストセンター → トラストセンターの設定 "
+    "→ マクロの設定 → 「VBAプロジェクトオブジェクトモデルへのアクセスを信頼する」\n"
+    "  Access: ファイル → オプション → トラストセンター → トラストセンターの設定 "
+    "→ マクロの設定 → 同上"
+)
+
+
+def get_module_type_name(type_id: int) -> str:
+    """モジュールタイプIDから名前を返す."""
+    return MODULE_TYPE.get(type_id, f"Unknown({type_id})")
+
+
+def format_module_info(component) -> dict:
+    """VBComponentオブジェクトからモジュール情報を辞書にする."""
+    code_module = component.CodeModule
+    return {
+        "name": component.Name,
+        "type": get_module_type_name(component.Type),
+        "type_id": component.Type,
+        "line_count": code_module.CountOfLines,
+    }

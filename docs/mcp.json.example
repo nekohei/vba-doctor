@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "vba-doctor": {
+      "command": "uv",
+      "args": ["run", "--directory", "c:/Users/1784/claude/vba-doctor", "vba-doctor"]
+    }
+  }
+}

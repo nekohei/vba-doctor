@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# 仮想環境
+.venv/
+venv/
+ENV/
+
+# ログ（業務データ含む可能性があるため）
+logs/
+
+# 一時ファイル
+temp/
+
+# 設定ファイル（認証情報含む可能性があるため）
+config.ini
+*.env
+.env
+
+# Claude Code セッションファイル
+.claude/settings.local.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/settings.json
+.idea/

@@ -1,0 +1,20 @@
+[project]
+name = "vba-doctor"
+version = "0.1.0"
+description = "MCP server for VBA development - debug, test, and modify VBA code in Excel/Access"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp[cli]>=1.0.0",
+    "pywin32>=306",
+    "Pillow>=10.0.0",
+]
+
+[project.scripts]
+vba-doctor = "vba_doctor.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vba_doctor"]
