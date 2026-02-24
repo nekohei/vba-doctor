@@ -3,6 +3,8 @@
 import os
 import shutil
 import ctypes
+import threading
+import uuid
 import zipfile
 
 import win32com.client
@@ -16,6 +18,7 @@ from PIL import Image
 from .vba_utils import (
     ADDABLE_MODULE_TYPES,
     TRUST_ACCESS_ERROR_MSG,
+    AsyncMacroResult,
     format_module_info,
 )
 
@@ -26,6 +29,8 @@ class ExcelClient:
     def __init__(self):
         self._app = None
         self._opened_books: set[str] = set()  # vba-doctorが開いたブック名
+        self._async_results: dict[str, AsyncMacroResult] = {}
+        self._async_lock = threading.Lock()
 
     def _ensure_app(self) -> win32com.client.CDispatch:
         """Excelアプリケーションを取得（既存があればそれを使う）."""
@@ -176,20 +181,91 @@ class ExcelClient:
         vb_project.VBComponents.Remove(component)
         return {"module": module_name, "status": "removed"}
 
-    def run_macro(self, workbook_name: str, macro_name: str, args: list | None = None) -> str:
-        """マクロを実行."""
-        app = self.app
-        # workbook_name!macro_name 形式で実行
+    def run_macro(self, workbook_name: str, macro_name: str,
+                  args: list | None = None,
+                  timeout: float = 10.0) -> dict:
+        """マクロを実行（タイムアウト付き自動判定）.
+
+        別スレッドでマクロを実行し、timeout 秒以内に完了すれば結果を返す。
+        タイムアウトした場合は request_id を返し、以降は
+        get_macro_result / check_dialog / dismiss_dialog で操作する。
+        """
+        self._ensure_app()
+
+        request_id = uuid.uuid4().hex[:12]
+        entry = AsyncMacroResult(request_id=request_id)
+        done_event = threading.Event()
+        with self._async_lock:
+            self._async_results[request_id] = entry
+
         full_name = f"'{workbook_name}'!{macro_name}"
 
+        t = threading.Thread(
+            target=self._run_macro_worker,
+            args=(request_id, full_name, args, done_event),
+            daemon=True,
+        )
+        t.start()
+
+        # timeout 秒だけ完了を待つ
+        if done_event.wait(timeout=timeout):
+            # 時間内に完了
+            with self._async_lock:
+                e = self._async_results[request_id]
+            return {
+                "status": e.status,
+                "result": e.result,
+                "error": e.error,
+            }
+        else:
+            # タイムアウト — まだ実行中（ダイアログ待ちの可能性）
+            return {
+                "status": "running",
+                "request_id": request_id,
+                "message": "マクロがまだ実行中です。check_dialog でダイアログを確認してください。",
+            }
+
+    def _run_macro_worker(self, request_id: str, full_name: str,
+                          args: list | None,
+                          done_event: threading.Event):
+        """ワーカースレッドでマクロを実行."""
+        pythoncom.CoInitialize()
         try:
+            app = win32com.client.GetActiveObject("Excel.Application")
             if args:
                 result = app.Run(full_name, *args)
             else:
                 result = app.Run(full_name)
-            return str(result) if result is not None else "(実行完了・戻り値なし)"
-        except com_error as e:
-            raise RuntimeError(f"マクロ実行エラー: {e}")
+
+            with self._async_lock:
+                entry = self._async_results[request_id]
+                entry.status = "completed"
+                entry.result = str(result) if result is not None else "(実行完了・戻り値なし)"
+        except Exception as e:
+            with self._async_lock:
+                entry = self._async_results[request_id]
+                entry.status = "error"
+                entry.error = str(e)
+        finally:
+            done_event.set()
+            pythoncom.CoUninitialize()
+
+    def get_macro_result(self, request_id: str) -> dict:
+        """非同期マクロの実行結果を取得."""
+        with self._async_lock:
+            entry = self._async_results.get(request_id)
+        if entry is None:
+            raise ValueError(f"不明なリクエストID: {request_id}")
+        return {
+            "request_id": entry.request_id,
+            "status": entry.status,
+            "result": entry.result,
+            "error": entry.error,
+        }
+
+    def get_app_hwnd(self) -> int:
+        """Excel のメインウィンドウハンドルを返す."""
+        return self.app.hWnd
 
     def capture_screenshot(self, save_path: str) -> dict:
         """Excelウィンドウのスクリーンショットを撮影しPNG保存."""

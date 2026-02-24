@@ -1,6 +1,8 @@
 """Access COM操作クライアント."""
 
 import os
+import threading
+import uuid
 
 import win32com.client
 import pythoncom
@@ -9,6 +11,7 @@ from pywintypes import com_error
 from .vba_utils import (
     ADDABLE_MODULE_TYPES,
     TRUST_ACCESS_ERROR_MSG,
+    AsyncMacroResult,
     format_module_info,
 )
 
@@ -18,6 +21,8 @@ class AccessClient:
 
     def __init__(self):
         self._apps: dict[str, win32com.client.CDispatch] = {}
+        self._async_results: dict[str, AsyncMacroResult] = {}
+        self._async_lock = threading.Lock()
 
     def open_database(self, file_path: str) -> dict:
         """Accessデータベースを開く."""
@@ -160,15 +165,84 @@ class AccessClient:
         vb_project.VBComponents.Remove(component)
         return {"module": module_name, "status": "removed"}
 
-    def run_macro(self, file_path: str, macro_name: str, args: list | None = None) -> str:
-        """マクロを実行."""
-        app = self._get_app(file_path)
+    def run_macro(self, file_path: str, macro_name: str,
+                  args: list | None = None,
+                  timeout: float = 10.0) -> dict:
+        """マクロを実行（タイムアウト付き自動判定）.
 
+        別スレッドでマクロを実行し、timeout 秒以内に完了すれば結果を返す。
+        タイムアウトした場合は request_id を返し、以降は
+        get_macro_result / check_dialog / dismiss_dialog で操作する。
+        """
+        self._get_app(file_path)  # 存在確認
+
+        request_id = uuid.uuid4().hex[:12]
+        entry = AsyncMacroResult(request_id=request_id)
+        done_event = threading.Event()
+        with self._async_lock:
+            self._async_results[request_id] = entry
+
+        t = threading.Thread(
+            target=self._run_macro_worker,
+            args=(request_id, macro_name, args, done_event),
+            daemon=True,
+        )
+        t.start()
+
+        if done_event.wait(timeout=timeout):
+            with self._async_lock:
+                e = self._async_results[request_id]
+            return {
+                "status": e.status,
+                "result": e.result,
+                "error": e.error,
+            }
+        else:
+            return {
+                "status": "running",
+                "request_id": request_id,
+                "message": "マクロがまだ実行中です。check_dialog でダイアログを確認してください。",
+            }
+
+    def _run_macro_worker(self, request_id: str, macro_name: str,
+                          args: list | None,
+                          done_event: threading.Event):
+        """ワーカースレッドでマクロを実行."""
+        pythoncom.CoInitialize()
         try:
+            app = win32com.client.GetActiveObject("Access.Application")
             if args:
                 result = app.Run(macro_name, *args)
             else:
                 result = app.Run(macro_name)
-            return str(result) if result is not None else "(実行完了・戻り値なし)"
-        except com_error as e:
-            raise RuntimeError(f"マクロ実行エラー: {e}")
+
+            with self._async_lock:
+                entry = self._async_results[request_id]
+                entry.status = "completed"
+                entry.result = str(result) if result is not None else "(実行完了・戻り値なし)"
+        except Exception as e:
+            with self._async_lock:
+                entry = self._async_results[request_id]
+                entry.status = "error"
+                entry.error = str(e)
+        finally:
+            done_event.set()
+            pythoncom.CoUninitialize()
+
+    def get_macro_result(self, request_id: str) -> dict:
+        """非同期マクロの実行結果を取得."""
+        with self._async_lock:
+            entry = self._async_results.get(request_id)
+        if entry is None:
+            raise ValueError(f"不明なリクエストID: {request_id}")
+        return {
+            "request_id": entry.request_id,
+            "status": entry.status,
+            "result": entry.result,
+            "error": entry.error,
+        }
+
+    def get_app_hwnd(self, file_path: str) -> int:
+        """Access のメインウィンドウハンドルを返す."""
+        app = self._get_app(file_path)
+        return app.hWndAccessApp

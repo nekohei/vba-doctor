@@ -41,11 +41,14 @@ VBAモジュールの読み書き・マクロ実行をMCPツールとして提�
 | `add_vba_module` | 新規モジュール追加 | `file_name`, `module_name`, `module_type`, `code`, `app_type` |
 | `remove_vba_module` | モジュール削除 | `file_name`, `module_name`, `app_type` |
 
-### 実行
+### 実行・ダイアログ操作
 
 | ツール名 | 説明 | 主要引数 |
 |----------|------|----------|
-| `run_macro` | マクロ実行 | `file_name`, `macro_name`, `args`, `app_type` |
+| `run_macro` | マクロ実行（タイムアウト付き自動判定） | `file_name`, `macro_name`, `args`, `app_type`, `timeout` |
+| `get_macro_result` | 非同期マクロの実行結果取得 | `request_id`, `app_type` |
+| `check_dialog` | ダイアログ（MsgBox/InputBox等）検出 | `app_type`, `file_name` |
+| `dismiss_dialog` | ダイアログ操作（ボタンクリック/テキスト入力） | `dialog_hwnd`, `button_text`, `input_text` |
 
 ## app_type パラメータ
 - `"excel"` - Excel操作（デフォルト）
@@ -83,3 +86,4 @@ VBAモジュールの読み書き・マクロ実行をMCPツールとして提�
 | 日付 | 内容 |
 |------|------|
 | 2026-02-16 | 初版作成 |
+| 2026-02-24 | VBAエンコーディング知識追加、ダイアログ自動操作機能（run_macroタイムアウト統合、check_dialog、dismiss_dialog、get_macro_result）追加 |

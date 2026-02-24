@@ -5,6 +5,7 @@ from mcp.server.fastmcp import FastMCP
 
 from .excel_client import ExcelClient
 from .access_client import AccessClient
+from .dialog_handler import find_dialogs, analyze_dialog, click_button, set_edit_text
 
 mcp = FastMCP("VBA Doctor")
 
@@ -207,23 +208,30 @@ def run_macro(
     macro_name: str,
     args: list[str] | None = None,
     app_type: str = "excel",
+    timeout: float = 10.0,
 ) -> str:
     """VBAマクロ（Sub/Function）を実行.
+
+    別スレッドでマクロを実行し、timeout秒以内に完了すれば結果を返す。
+    タイムアウトした場合（MsgBox/InputBox等でブロックされている可能性）は
+    request_id を返すので、check_dialog / dismiss_dialog で操作し、
+    get_macro_result で結果を取得する。
 
     Args:
         file_name: Excelの場合はブック名、Accessの場合はファイルパス
         macro_name: 実行するマクロ名（例: "Module1.MyMacro"）
         args: マクロに渡す引数のリスト（省略可）
         app_type: "excel" または "access"
+        timeout: 完了を待つ秒数（デフォルト3秒）
     """
     try:
         if app_type == "excel":
-            result = excel.run_macro(file_name, macro_name, args)
+            result = excel.run_macro(file_name, macro_name, args, timeout=timeout)
         elif app_type == "access":
-            result = access.run_macro(file_name, macro_name, args)
+            result = access.run_macro(file_name, macro_name, args, timeout=timeout)
         else:
-            return f"エラー: app_typeは 'excel' または 'access' を指定してください"
-        return result
+            return "エラー: app_typeは 'excel' または 'access' を指定してください"
+        return json.dumps(result, ensure_ascii=False)
     except Exception as e:
         return f"エラー: {e}"
 
@@ -370,6 +378,110 @@ def list_github_token_users() -> str:
         return json.dumps({"users": users}, ensure_ascii=False)
     except FileNotFoundError:
         return json.dumps({"users": []}, ensure_ascii=False)
+    except Exception as e:
+        return f"エラー: {e}"
+
+
+# =============================================================================
+# 非同期マクロ実行・ダイアログ操作ツール
+# =============================================================================
+
+
+@mcp.tool()
+def get_macro_result(request_id: str, app_type: str = "excel") -> str:
+    """非同期マクロの実行結果を取得.
+
+    run_macro_async で返された request_id を指定して結果を確認する。
+    status が "running" の場合はまだ実行中（ダイアログ待ちの可能性あり）。
+
+    Args:
+        request_id: run_macro_async が返した ID
+        app_type: "excel" または "access"
+    """
+    try:
+        if app_type == "excel":
+            result = excel.get_macro_result(request_id)
+        elif app_type == "access":
+            result = access.get_macro_result(request_id)
+        else:
+            return "エラー: app_typeは 'excel' または 'access' を指定してください"
+        return json.dumps(result, ensure_ascii=False)
+    except Exception as e:
+        return f"エラー: {e}"
+
+
+@mcp.tool()
+def check_dialog(app_type: str = "excel", file_name: str = "") -> str:
+    """Excel/Access が表示しているダイアログ（MsgBox, InputBox等）を検出.
+
+    ダイアログのタイトル、メッセージ、ボタン一覧、テキスト入力欄を返す。
+    ダイアログが見つからない場合は空リストを返す。
+
+    Args:
+        app_type: "excel" または "access"
+        file_name: Accessの場合はファイルパス（対象インスタンス特定用）
+    """
+    try:
+        if app_type == "excel":
+            hwnd = excel.get_app_hwnd()
+        elif app_type == "access":
+            hwnd = access.get_app_hwnd(file_name)
+        else:
+            return "エラー: app_typeは 'excel' または 'access' を指定してください"
+
+        dialogs = find_dialogs(hwnd)
+        return json.dumps({
+            "dialog_count": len(dialogs),
+            "dialogs": dialogs,
+        }, ensure_ascii=False)
+    except Exception as e:
+        return f"エラー: {e}"
+
+
+@mcp.tool()
+def dismiss_dialog(
+    dialog_hwnd: int,
+    button_text: str | None = None,
+    input_text: str | None = None,
+) -> str:
+    """ダイアログのボタンをクリック、またはテキスト入力してからボタンをクリック.
+
+    check_dialog で取得した dialog_hwnd と button_text を指定する。
+    InputBox の場合は input_text にテキストを設定し、button_text に "OK" を指定する。
+
+    Args:
+        dialog_hwnd: check_dialog で取得したダイアログのウィンドウハンドル
+        button_text: クリックするボタンのテキスト（例: "OK", "はい", "いいえ", "キャンセル"）
+        input_text: InputBox に入力するテキスト（省略可）
+    """
+    try:
+        info = analyze_dialog(dialog_hwnd)
+
+        # テキスト入力が指定されている場合
+        if input_text is not None:
+            if not info["edit_fields"]:
+                return "エラー: ダイアログにテキスト入力欄がありません"
+            set_edit_text(info["edit_fields"][0]["hwnd"], input_text)
+
+        # ボタンクリック
+        if button_text is not None:
+            target_btn = None
+            for btn in info["buttons"]:
+                if btn["text"] == button_text:
+                    target_btn = btn
+                    break
+            if target_btn is None:
+                available = [b["text"] for b in info["buttons"]]
+                return f"エラー: ボタン '{button_text}' が見つかりません。利用可能: {available}"
+            click_button(target_btn["hwnd"])
+        else:
+            return "エラー: button_text を指定してください"
+
+        return json.dumps({
+            "status": "dismissed",
+            "button_clicked": button_text,
+            "text_entered": input_text,
+        }, ensure_ascii=False)
     except Exception as e:
         return f"エラー: {e}"
 
