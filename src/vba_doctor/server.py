@@ -292,6 +292,88 @@ def set_ribbon_xml(file_path: str, xml: str, close_if_open: bool = False) -> str
         return f"エラー: {e}"
 
 
+# =============================================================================
+# GitHub PAT 管理ツール
+# =============================================================================
+
+def _reg_path(username: str) -> str:
+    return rf"Software\VB and VBA Program Settings\GitHub\{username}"
+
+
+@mcp.tool()
+def get_github_token(username: str) -> str:
+    """レジストリから GitHub PAT を取得する.
+
+    保存場所: HKCU\\Software\\VB and VBA Program Settings\\GitHub\\<username>
+    値名: Classic
+
+    Args:
+        username: GitHub ユーザー名（レジストリのセクション名）
+    """
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _reg_path(username))
+        pat, _ = winreg.QueryValueEx(key, "Classic")
+        winreg.CloseKey(key)
+        return json.dumps({"username": username, "token": pat}, ensure_ascii=False)
+    except FileNotFoundError:
+        return f"エラー: レジストリキーが見つかりません (username={username})"
+    except Exception as e:
+        return f"エラー: {e}"
+
+
+@mcp.tool()
+def set_github_token(username: str, token: str) -> str:
+    """レジストリに GitHub PAT を登録・更新する.
+
+    保存場所: HKCU\\Software\\VB and VBA Program Settings\\GitHub\\<username>
+    値名: Classic
+
+    キーが存在しない場合は新規作成する。
+
+    Args:
+        username: GitHub ユーザー名（レジストリのセクション名）
+        token: 登録する PAT 文字列
+    """
+    try:
+        import winreg
+        key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, _reg_path(username))
+        winreg.SetValueEx(key, "Classic", 0, winreg.REG_SZ, token)
+        winreg.CloseKey(key)
+        return json.dumps(
+            {"status": "ok", "username": username, "key_length": len(token)},
+            ensure_ascii=False,
+        )
+    except Exception as e:
+        return f"エラー: {e}"
+
+
+@mcp.tool()
+def list_github_token_users() -> str:
+    """レジストリに登録されている GitHub PAT のユーザー名一覧を取得する.
+
+    HKCU\\Software\\VB and VBA Program Settings\\GitHub 配下のサブキーを列挙する。
+    """
+    try:
+        import winreg
+        base = r"Software\VB and VBA Program Settings\GitHub"
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, base)
+        users = []
+        i = 0
+        while True:
+            try:
+                users.append(winreg.EnumKey(key, i))
+                i += 1
+            except OSError:
+                break
+        winreg.CloseKey(key)
+        return json.dumps({"users": users}, ensure_ascii=False)
+    except FileNotFoundError:
+        return json.dumps({"users": []}, ensure_ascii=False)
+    except Exception as e:
+        return f"エラー: {e}"
+
+
 def main():
     """MCPサーバーを起動."""
     mcp.run(transport="stdio")
