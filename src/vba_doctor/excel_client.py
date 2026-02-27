@@ -7,6 +7,8 @@ import threading
 import uuid
 import zipfile
 
+import time
+
 import win32com.client
 import win32gui
 import win32ui
@@ -14,7 +16,10 @@ import win32con
 import pythoncom
 from pywintypes import com_error
 from PIL import Image
+from pywinauto import Application as PwApp
+from pywinauto.keyboard import send_keys
 
+from .dialog_handler import find_dialogs, click_button
 from .vba_utils import (
     ADDABLE_MODULE_TYPES,
     TRUST_ACCESS_ERROR_MSG,
@@ -126,27 +131,86 @@ class ExcelClient:
             return ""
         return code_module.Lines(1, code_module.CountOfLines)
 
+    @staticmethod
+    def _find_vba_dialogs() -> list[dict]:
+        """VBA関連のダイアログをowner問わず全検索."""
+        dialogs = []
+
+        def _enum_callback(hwnd, _):
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            if win32gui.GetClassName(hwnd) != "#32770":
+                return True
+            title = win32gui.GetWindowText(hwnd)
+            if "Visual Basic" not in title:
+                return True
+            from .dialog_handler import analyze_dialog
+            dialogs.append(analyze_dialog(hwnd))
+            return True
+
+        win32gui.EnumWindows(_enum_callback, None)
+        return dialogs
+
+    def _start_dialog_watcher(self, stop_event: threading.Event,
+                              dismissed: list) -> threading.Thread:
+        """VBEのモーダルダイアログ（プロジェクトリセット確認等）を自動OKするスレッドを起動."""
+        def _watcher():
+            while not stop_event.is_set():
+                try:
+                    dialogs = self._find_vba_dialogs()
+                except Exception:
+                    pass
+                else:
+                    for dlg in dialogs:
+                        msg = dlg.get("message", "")
+                        if "リセット" in msg or "reset" in msg.lower():
+                            for btn in dlg.get("buttons", []):
+                                if btn["text"] in ("OK", "はい"):
+                                    click_button(btn["hwnd"])
+                                    dismissed.append(msg)
+                                    break
+                stop_event.wait(0.3)
+
+        t = threading.Thread(target=_watcher, daemon=True)
+        t.start()
+        return t
+
     def set_code(self, workbook_name: str, module_name: str, code: str) -> dict:
-        """指定モジュールにVBAコードを書き込み（既存コードを置換）."""
+        """指定モジュールにVBAコードを書き込み（既存コードを置換）.
+
+        VBEのプロジェクトリセット確認ダイアログが出た場合は自動的にOKをクリックする。
+        """
         vb_project = self._get_vb_project(workbook_name)
         try:
             component = vb_project.VBComponents(module_name)
         except com_error:
             raise ValueError(f"モジュールが見つかりません: {module_name}")
 
-        code_module = component.CodeModule
-        # 既存コードを全削除
-        if code_module.CountOfLines > 0:
-            code_module.DeleteLines(1, code_module.CountOfLines)
-        # 新しいコードを追加
-        if code:
-            code_module.AddFromString(code)
+        # ダイアログ自動処理スレッドを起動
+        stop_event = threading.Event()
+        dismissed = []
+        watcher = self._start_dialog_watcher(stop_event, dismissed)
 
-        return {
+        try:
+            code_module = component.CodeModule
+            # 既存コードを全削除
+            if code_module.CountOfLines > 0:
+                code_module.DeleteLines(1, code_module.CountOfLines)
+            # 新しいコードを追加
+            if code:
+                code_module.AddFromString(code)
+        finally:
+            stop_event.set()
+            watcher.join(timeout=2)
+
+        result = {
             "module": module_name,
             "line_count": code_module.CountOfLines,
             "status": "updated",
         }
+        if dismissed:
+            result["auto_dismissed_dialogs"] = dismissed
+        return result
 
     def add_module(self, workbook_name: str, module_name: str, module_type: str = "Standard", code: str = "") -> dict:
         """新規モジュールを追加."""
@@ -261,6 +325,73 @@ class ExcelClient:
             "status": entry.status,
             "result": entry.result,
             "error": entry.error,
+        }
+
+    def compile_vba_project(self, workbook_name: str) -> dict:
+        """VBAプロジェクトをコンパイルする（pywinauto経由）.
+
+        VBEを開き、キーボードショートカット（Alt+D → L）で
+        「デバッグ → VBAProjectのコンパイル」を実行する。
+        コンパイルエラーがあればダイアログのテキストを返す。
+        """
+        # ブックが開かれていることを確認
+        self._get_workbook(workbook_name)
+        app = self.app
+
+        # Excelを表示状態にする
+        app.Visible = True
+
+        # VBEを開く
+        app.VBE.MainWindow.Visible = True
+        time.sleep(1)
+
+        # VBEウィンドウをフォアグラウンドに
+        vbe_hwnd = app.VBE.MainWindow.hWnd
+        win32gui.ShowWindow(vbe_hwnd, win32con.SW_RESTORE)
+        try:
+            win32gui.SetForegroundWindow(vbe_hwnd)
+        except Exception:
+            # フォアグラウンド取得失敗時: Altキーで権限を得てからリトライ
+            send_keys('%', pause=0.1)
+            time.sleep(0.3)
+            try:
+                win32gui.SetForegroundWindow(vbe_hwnd)
+            except Exception:
+                pass
+        time.sleep(0.5)
+
+        # Alt+D(デバッグメニュー) → L(コンパイル)
+        send_keys('%d', pause=0.3)
+        time.sleep(0.5)
+        send_keys('l', pause=0.3)
+        time.sleep(2)
+
+        # エラーダイアログチェック
+        compile_error = None
+        try:
+            pw = PwApp(backend='win32').connect(
+                title='Microsoft Visual Basic', class_name='#32770', timeout=2)
+            dlg = pw.window(title='Microsoft Visual Basic')
+            texts = [c.window_text() for c in dlg.children() if c.window_text()]
+            compile_error = ' '.join(texts)
+            dlg.close()
+        except Exception:
+            pass
+
+        # VBEを閉じる
+        app.VBE.MainWindow.Visible = False
+        time.sleep(0.5)
+
+        if compile_error:
+            return {
+                "workbook": workbook_name,
+                "status": "error",
+                "message": compile_error,
+            }
+        return {
+            "workbook": workbook_name,
+            "status": "ok",
+            "message": "コンパイル成功",
         }
 
     def get_app_hwnd(self) -> int:

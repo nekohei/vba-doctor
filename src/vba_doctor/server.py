@@ -199,6 +199,27 @@ def remove_vba_module(file_name: str, module_name: str, app_type: str = "excel")
 
 
 # =============================================================================
+# コンパイルツール
+# =============================================================================
+
+@mcp.tool()
+def compile_vba_project(file_name: str) -> str:
+    """VBAプロジェクトをコンパイルする（Excel専用）.
+
+    VBEを開き「デバッグ → VBAProjectのコンパイル」を実行する。
+    コンパイルエラーがあればエラー内容を返す。
+
+    Args:
+        file_name: Excelブック名（例: "Book1.xlsm"）
+    """
+    try:
+        result = excel.compile_vba_project(file_name)
+        return json.dumps(result, ensure_ascii=False)
+    except Exception as e:
+        return f"エラー: {e}"
+
+
+# =============================================================================
 # 実行ツール
 # =============================================================================
 
