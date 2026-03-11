@@ -3,6 +3,7 @@
 import os
 import shutil
 import ctypes
+import tempfile
 import threading
 import uuid
 import zipfile
@@ -22,9 +23,12 @@ from pywinauto.keyboard import send_keys
 from .dialog_handler import find_dialogs, click_button
 from .vba_utils import (
     ADDABLE_MODULE_TYPES,
+    EXPORT_EXT,
     TRUST_ACCESS_ERROR_MSG,
+    VBA_FILE_EXTENSIONS,
     AsyncMacroResult,
     format_module_info,
+    get_module_type_name,
 )
 
 
@@ -117,6 +121,73 @@ class ExcelClient:
         """VBAモジュール一覧を取得."""
         vb_project = self._get_vb_project(workbook_name)
         return [format_module_info(comp) for comp in vb_project.VBComponents]
+
+    def export_modules(self, workbook_name: str, dest_dir: str) -> dict:
+        """全VBAモジュールをdest_dirにエクスポートする.
+
+        VBComponent.Exportを使い、Attribute行・フォームデザイン情報を含む
+        完全なソースファイルを出力する。
+
+        Returns:
+            {
+                "exported": [{"name", "type", "file"}, ...],
+                "orphaned": [...],   # ブックに無いがdest_dirに残るファイル
+                "dest_dir": str,
+                "status": "ok"
+            }
+        """
+        vb_project = self._get_vb_project(workbook_name)
+        os.makedirs(dest_dir, exist_ok=True)
+
+        exported = []
+        exported_filenames = set()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for comp in vb_project.VBComponents:
+                type_id = comp.Type
+                ext = EXPORT_EXT.get(type_id, ".bas")
+
+                # Document(100) は Export が .cls を生成するので一時名は .cls
+                if type_id == 100:
+                    tmp_file = os.path.join(tmp_dir, comp.Name + ".cls")
+                else:
+                    tmp_file = os.path.join(tmp_dir, comp.Name + ext)
+
+                comp.Export(tmp_file)
+
+                # 最終ファイル名
+                final_name = comp.Name + ext
+                final_path = os.path.join(dest_dir, final_name)
+                shutil.copy2(tmp_file, final_path)
+                exported_filenames.add(final_name)
+
+                # Form の場合 .frx も自動生成される
+                if type_id == 3:
+                    frx_tmp = os.path.join(tmp_dir, comp.Name + ".frx")
+                    if os.path.exists(frx_tmp):
+                        frx_final = os.path.join(dest_dir, comp.Name + ".frx")
+                        shutil.copy2(frx_tmp, frx_final)
+                        exported_filenames.add(comp.Name + ".frx")
+
+                exported.append({
+                    "name": comp.Name,
+                    "type": get_module_type_name(type_id),
+                    "file": final_name,
+                })
+
+        # 孤立ファイル検出（dest_dirにあるがブックに無いもの）
+        orphaned = []
+        for f in os.listdir(dest_dir):
+            if os.path.splitext(f)[1].lower() in VBA_FILE_EXTENSIONS:
+                if f not in exported_filenames:
+                    orphaned.append(f)
+
+        return {
+            "exported": exported,
+            "orphaned": orphaned,
+            "dest_dir": dest_dir,
+            "status": "ok",
+        }
 
     def get_code(self, workbook_name: str, module_name: str) -> str:
         """指定モジュールのVBAコードを取得."""

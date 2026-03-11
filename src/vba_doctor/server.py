@@ -322,6 +322,53 @@ def set_ribbon_xml(file_path: str, xml: str, close_if_open: bool = False) -> str
 
 
 # =============================================================================
+# エクスポートツール
+# =============================================================================
+
+@mcp.tool()
+def sync_to_src(
+    file_path: str,
+    dest_dir: str,
+    close_after: bool = True,
+) -> str:
+    """ExcelブックのVBAモジュールをフォルダにエクスポートする.
+
+    VBComponent.Exportを使用し、Attribute行・フォームデザイン情報を含む
+    完全なソースファイルを出力する（CP932エンコーディング）。
+
+    拡張子はモジュールタイプに応じて自動決定:
+    - Standard → .bas
+    - ClassModule → .cls
+    - Form → .frm（+ .frx）
+    - Document → .dcm
+
+    ブック内に存在しないがdest_dirに残っているVBAファイルは
+    orphaned として報告する（自動削除はしない）。
+
+    Args:
+        file_path: Excelファイルのパス（.xlsm/.xlsb）
+        dest_dir: 出力先ディレクトリのパス（例: "C:/project/src"）
+        close_after: エクスポート後にブックを閉じるか（デフォルト: True）
+    """
+    try:
+        open_result = excel.open_workbook(file_path)
+        workbook_name = open_result["name"]
+        was_already_open = open_result["status"] == "already_open"
+
+        try:
+            result = excel.export_modules(workbook_name, dest_dir)
+            result["workbook"] = workbook_name
+            result["file_path"] = file_path
+        finally:
+            if close_after and not was_already_open:
+                excel.close_workbook(workbook_name, save=False)
+
+        return json.dumps(result, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return f"エラー: {e}"
+
+
+# =============================================================================
 # GitHub PAT 管理ツール
 # =============================================================================
 

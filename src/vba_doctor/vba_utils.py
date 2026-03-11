@@ -19,6 +19,17 @@ ADDABLE_MODULE_TYPES = {
     "ClassModule": 2,
 }
 
+# VBComponent.Type → エクスポート時の拡張子
+EXPORT_EXT = {
+    1: ".bas",    # Standard
+    2: ".cls",    # ClassModule
+    3: ".frm",    # Form
+    100: ".dcm",  # Document（Exportデフォルトは.clsだがリネーム）
+}
+
+# VBAソース系の拡張子一覧（孤立ファイル検出用）
+VBA_FILE_EXTENSIONS = {".bas", ".cls", ".frm", ".frx", ".dcm"}
+
 TRUST_ACCESS_ERROR_MSG = (
     "VBAプロジェクトへのアクセスが拒否されました。\n"
     "以下の設定を有効にしてください:\n"
